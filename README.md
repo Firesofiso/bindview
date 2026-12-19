@@ -41,19 +41,16 @@ must be loaded before whatever sets your binds.
 
 | Command | Effect |
 |---|---|
-| `/bindview` | Toggle the overlay |
-| `/bindview config` | Open the settings window |
-| `/bindview show` / `hide` | Show or hide the overlay |
-| `/bindview lock` / `unlock` | Lock or unlock the overlay position |
-| `/bindview list` | Print captured binds to chat |
-| `/bindview clear` | Forget every captured bind |
-| `/bindview reset` | Reset settings to defaults |
+| `/bindview` | Open or close the settings window |
+| `/bindview toggle` | Show or hide the overlay |
 | `/bindview save <name>` | Save the current binds as a profile |
-| `/bindview load <name>` | Unbind tracked keys and apply a saved profile |
-| `/bindview next` / `prev` | Cycle to the next or previous profile |
-| `/bindview profiles` | List saved profiles for the current job |
-| `/bindview delete <name>` | Delete a saved profile |
+| `/bindview load <name>` | Apply a saved profile |
 | `/bindview auto on` / `off` | Auto-apply a job profile on job change |
+| `/bindview reload` | Reload the addon |
+
+`/bv` is a shortcut for `/bindview` and works with every command. Listing,
+switching and deleting profiles, and locking the overlay, are in the settings
+window.
 
 Bind the toggle to a key from your profile if you want it on demand:
 
@@ -65,8 +62,8 @@ Bind the toggle to a key from your profile if you want it on demand:
 
 A profile is a snapshot of the binds bindview can currently see, saved per
 job under `config/addons/bindview/profiles/<JOB>/<name>.lua`. Loading a
-profile unbinds every key bindview is tracking and issues `/bind` for each
-saved entry. Hidden system binds are never touched. This is the one place the
+profile unbinds the previous profile's keys and issues `/bind` for each saved
+entry. Hidden system binds are never touched. This is the one place the
 addon issues binds itself; everything else stays read-only.
 
 Each job can have a `default` profile plus any number of named ones. With
@@ -79,18 +76,23 @@ else, such as a LuAshitacast job profile or a manual `/bind`, are left alone.
 On a job change the previous job's profile binds are released after the same
 delay, so anything that rebinds on job change goes first and keeps its keys.
 
-If binds ever seem to go missing, `/bindview debug` prints every bind and
-unbind the addon sees, with job changes and profile loads, to chat.
-
-Profile switching is bindable, so you can flip layouts from the keyboard. It
-cycles within the current job's profiles:
+Profile loading is bindable, so you can flip layouts from the keyboard:
 
 ```
-/bind ^p /bindview next
-/bind ^o /bindview prev
+/bind ^p /bindview load songs
 ```
 
 The active profile name is drawn above the slots.
+
+### If binds go missing
+
+bindview keeps a log at `config/addons/bindview/bindview.log` of every bind and
+unbind it sees, job and zone changes, profile loads, and addon loads and
+unloads. Every few seconds it also asks Ashita whether each tracked key is
+still bound. If one was unbound without an `/unbind` going through Ashita's
+command pipeline, it writes a `LOST:` line to the log with the key, the job,
+the zone and the active profile. The log rolls over
+to `bindview.log.1` once it passes 1 MB.
 
 ### Moving your binds out of LuAshitacast
 

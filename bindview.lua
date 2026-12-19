@@ -78,13 +78,38 @@ local function SaveSettings()
     settings.save();
 end
 
--- Debug trace of bind traffic and job changes: /bindview debug
+-- Trace of bind traffic, job and zone changes, profile loads and lost binds,
+-- always written to config/addons/bindview/bindview.log so a lost bind leaves
+-- evidence. When the file passes LOG_MAX_BYTES it is moved to bindview.log.1
+-- (replacing the previous one) and a fresh file is started.
 -- Defined early because the bind parser below reports through it.
-local debugEnabled = false;
+local LOG_MAX_BYTES = 1024 * 1024;
+local logChecked = false;
+
+local function LogPath()
+    return string.format('%sconfig\\addons\\%s\\%s.log', AshitaCore:GetInstallPath(), addon.name, addon.name);
+end
+
 local function Debug(text)
-    if debugEnabled then
-        print(chat.header(addon.name):append(chat.color1(6, '[debug] ' .. text)));
+    local path = LogPath();
+    if not logChecked then
+        logChecked = true;
+        local dir = path:match('^(.*)\\[^\\]+$');
+        if dir and not ashita.fs.exists(dir) then ashita.fs.create_directory(dir); end
+        local f = io.open(path, 'r');
+        if f then
+            local size = f:seek('end');
+            f:close();
+            if size and size > LOG_MAX_BYTES then
+                os.remove(path .. '.1');
+                os.rename(path, path .. '.1');
+            end
+        end
     end
+    local f = io.open(path, 'a');
+    if not f then return; end
+    f:write(('%s [%9.2f] %s\n'):fmt(os.date('%Y-%m-%d %H:%M:%S'), os.clock(), text));
+    f:close();
 end
 
 -- Config window widget buffers (ImGui wants tables it can write into)
@@ -155,6 +180,7 @@ local function SyncSettingsFromConfig()
 end
 
 settings.register('settings', 'settings_update', function(s)
+    Debug('settings reloaded (character change)');
     if s ~= nil then
         bv.settings = s;
     end
@@ -662,6 +688,7 @@ local function HandleUnbindCommand(commandText)
     local key = commandText:match('^/unbind%s+(%S+)');
     if not key then return; end
     if key:lower() == 'all' then
+        Debug('unbind all  (every tracked bind forgotten)');
         ClearBinds();
     else
         RemoveBind(key);
@@ -886,28 +913,17 @@ local function DeleteProfile(name)
     return ok ~= nil;
 end
 
--- Step through the current job's profiles; direction is 1 or -1.
-local function CycleProfile(direction)
-    local job = CurrentJob();
-    local names = ListProfiles(job);
-    if #names == 0 then return false, ('No profiles saved for %s yet.'):fmt(job or 'this job'); end
-    local current = bv.settings.currentProfile or '';
-    local index = 0;
-    for i, n in ipairs(names) do
-        if n == current then index = i; break; end
-    end
-    if index == 0 then
-        index = (direction > 0) and 1 or #names;
-    else
-        index = ((index - 1 + direction) % #names) + 1;
-    end
-    return LoadProfile(names[index]);
-end
-
 -- Job change handling: poll the main job about once a second and, when it
 -- changes, apply the job's last-used profile or its default after a short
 -- delay so anything else that binds on job change (LuAshitacast) goes first.
-local jobWatch = { lastJob = nil, nextCheck = 0, pending = 0 };
+local jobWatch = { lastJob = nil, nextCheck = 0, pending = 0, lastZone = nil };
+
+-- Zone id from the party list (slot 0 is the player); 0 while zoning.
+local function CurrentZone()
+    local party = AshitaCore:GetMemoryManager():GetParty();
+    if not party then return nil; end
+    return party:GetMemberZone(0);
+end
 local JOB_CHANGE_DELAY = 2.0;
 
 -- Returns true when a profile was applied for the job.
@@ -936,6 +952,12 @@ local function CheckJobChange()
     if now < jobWatch.nextCheck then return; end
     jobWatch.nextCheck = now + 1.0;
 
+    local zone = CurrentZone();
+    if zone ~= jobWatch.lastZone then
+        Debug(('zone: %s -> %s'):fmt(tostring(jobWatch.lastZone), tostring(zone)));
+        jobWatch.lastZone = zone;
+    end
+
     -- Don't reset lastJob when the login status drops: it also drops while
     -- zoning, which made every zone look like a fresh login and re-apply the
     -- profile. Binds survive a relog anyway, so a same-job relog needs nothing.
@@ -960,10 +982,14 @@ local function CheckJobChange()
         local current = CurrentJob();
         if current == nil then
             -- Mid-zone (e.g. changed job then left the Mog House); wait it out.
+            Debug(('%s: job unreadable, retrying apply in 1s'):fmt(job));
             ashita.tasks.once(1.0, TryApply);
             return;
         end
-        if current ~= job then return; end
+        if current ~= job then
+            Debug(('%s: job is now %s, skipping apply'):fmt(job, current));
+            return;
+        end
 
         local applied = false;
         if bv.settings.autoLoad ~= false then
@@ -985,18 +1011,10 @@ local function PrintHelp()
     local cmds = T{
         { '/bindview | /bv',         'Open the settings window.' },
         { '/bindview toggle',        'Show or hide the overlay.' },
-        { '/bindview show | hide',   'Show or hide the overlay.' },
-        { '/bindview lock | unlock', 'Lock or unlock the overlay position.' },
-        { '/bindview list',          'Print the captured binds to chat.' },
-        { '/bindview clear',         'Forget every captured bind.' },
-        { '/bindview reset',         'Reset settings to defaults.' },
         { '/bindview save <name>',   'Save the current binds as a profile.' },
-        { '/bindview load <name>',   'Unbind tracked keys and apply a saved profile.' },
-        { '/bindview next | prev',   'Cycle to the next or previous profile.' },
-        { '/bindview profiles',      'List saved profiles for the current job.' },
-        { '/bindview delete <name>', 'Delete a saved profile.' },
+        { '/bindview load <name>',   'Apply a saved profile.' },
         { '/bindview auto on | off', 'Auto-apply a job profile on job change.' },
-        { '/bindview debug',         'Toggle a chat trace of bind traffic and job changes.' },
+        { '/bindview reload',        'Reload the addon.' },
     };
     cmds:ieach(function(v)
         print(chat.header(addon.name):append(chat.message(v[1]):append(' - ')):append(chat.color1(6, v[2])));
@@ -1025,98 +1043,52 @@ ashita.events.register('command', 'command_cb', function(e)
     end
     e.blocked = true;
 
-    -- '/bindview' or '/bv' on its own opens the settings window; '/bv <sub>'
-    -- behaves exactly like '/bindview <sub>'.
+    -- '/bindview' or '/bv' on its own opens the settings window.
     if #args == 1 then
-        args[2] = 'config';
+        bv.configOpen = not bv.configOpen;
+        SyncConfigFromSettings();
+        return;
     end
 
     -- Internal marker queued after a batch of binds: restore the silent flag.
     if #args == 2 and args[2] == '_endsilent' then
+        Debug('profile commands finished');
         EndSilentBinds();
         return;
     end
 
     local s = bv.settings;
-    if args[2]:any('toggle') then
+    local sub = args[2]:lower();
+    if sub == 'toggle' then
         s.visible = not s.visible;
-    elseif args[2]:any('config', 'cfg', 'settings') then
-        bv.configOpen = not bv.configOpen;
-        SyncConfigFromSettings();
-    elseif args[2]:any('show') then
-        s.visible = true;
-    elseif args[2]:any('hide') then
-        s.visible = false;
-    elseif args[2]:any('lock') then
-        s.locked = true;
-        Message('Position locked.');
-    elseif args[2]:any('unlock') then
-        s.locked = false;
-        Message('Position unlocked.');
-    elseif args[2]:any('list') then
-        if #bv.binds == 0 then
-            Message('No binds captured yet.');
-        end
-        for _, b in ipairs(bv.binds) do
-            Message(('%s  %s'):fmt(b.longKey, b.command));
-        end
-    elseif args[2]:any('clear') then
-        ClearBinds();
-        Message('Cleared.');
-    elseif args[2]:any('save') and #args >= 3 then
+    elseif sub == 'save' and #args >= 3 then
         local ok, result = SaveProfile(args[3]);
         if ok then
             Message(('Saved profile "%s" (%d binds).'):fmt(SanitizeProfileName(args[3]), result));
         else
             ErrorMessage(result);
         end
-    elseif args[2]:any('load') and #args >= 3 then
+    elseif sub == 'load' and #args >= 3 then
         local ok, result = LoadProfile(args[3]);
         if ok then
             Message(('Loaded profile "%s" (%d binds).'):fmt(SanitizeProfileName(args[3]), result));
         else
             ErrorMessage(result);
         end
-    elseif args[2]:any('next', 'prev', 'previous') then
-        local ok, result = CycleProfile(args[2]:any('next') and 1 or -1);
-        if ok then
-            Message(('Profile: %s'):fmt(bv.settings.currentProfile));
-        else
-            ErrorMessage(result);
-        end
-    elseif args[2]:any('profiles') then
-        local job = CurrentJob();
-        local names = ListProfiles(job);
-        if #names == 0 then
-            Message(('No profiles saved for %s yet. Use /bindview save <name>.'):fmt(job or 'this job'));
-        else
-            Message(('%s profiles:'):fmt(job));
-        end
-        for _, n in ipairs(names) do
-            local marker = (n == bv.settings.currentProfile) and '  (active)' or '';
-            Message('  ' .. n .. marker);
-        end
-    elseif args[2]:any('debug') then
-        debugEnabled = not debugEnabled;
-        Message('Debug trace: ' .. (debugEnabled and 'on' or 'off'));
-    elseif args[2]:any('auto') and #args >= 3 then
+    elseif sub == 'auto' and #args >= 3 then
         s.autoLoad = args[3]:any('on', 'true', '1', 'yes');
         Message('Auto-load on job change: ' .. (s.autoLoad and 'on' or 'off'));
-    elseif args[2]:any('delete') and #args >= 3 then
-        local ok, err = DeleteProfile(args[3]);
-        if ok then
-            Message(('Deleted profile "%s".'):fmt(SanitizeProfileName(args[3])));
-        else
-            ErrorMessage(err or 'Could not delete profile.');
-        end
-    elseif args[2]:any('reset') then
-        settings.reset();
-        Message('Settings reset.');
+    elseif sub == 'reload' then
+        -- Queued, so it runs after this handler returns rather than unloading
+        -- the addon in the middle of its own command callback.
+        SaveSettings();
+        AshitaCore:GetChatManager():QueueCommand(1, '/addon reload ' .. addon.name);
+        return;
     else
         PrintHelp();
         return;
     end
-    -- Any command may have added, removed, or applied a profile.
+    -- Any command may have added or applied a profile.
     bv.profileListDirty = true;
     SyncConfigFromSettings();
     SaveSettings();
@@ -1894,8 +1866,68 @@ local function DrawConfig()
     end
 end
 
+-- ============================================
+-- Lost-bind check
+-- ============================================
+-- Every few seconds, ask Ashita whether each tracked key is still bound. A key
+-- that was bound and no longer is was removed by something bindview never saw
+-- (another addon or plugin calling the keyboard API directly, an unbind that
+-- skipped the command pipeline, ...). That is logged once per key.
+-- A newly tracked bind only counts once Ashita has applied it, because the
+-- command event fires before Ashita runs the /bind.
+
+local DRIFT_INTERVAL = 5.0;
+local driftNextCheck = 0;
+
+local KEY_MODIFIERS = { ['!'] = 'alt', ['^'] = 'ctrl', ['@'] = 'win', ['#'] = 'apps', ['+'] = 'shift' };
+
+-- true / false for a key Ashita understands, nil when the name is unknown.
+local function IsKeyBound(kb, rawKey)
+    local mods = { alt = false, ctrl = false, win = false, apps = false, shift = false };
+    local working = rawKey;
+    while #working > 1 and KEY_MODIFIERS[working:sub(1, 1)] do
+        mods[KEY_MODIFIERS[working:sub(1, 1)]] = true;
+        working = working:sub(2);
+    end
+    local code = kb:S2D(working);
+    if not code or code == 0 then return nil; end
+    -- A bind may be key-down or key-up and may or may not require the chat
+    -- input to be closed; any of those counts as bound.
+    for _, down in ipairs({ true, false }) do
+        for _, closed in ipairs({ true, false }) do
+            if kb:IsBound(code, down, mods.alt, mods.apps, mods.ctrl, mods.shift, mods.win, closed, false) then
+                return true;
+            end
+        end
+    end
+    return false;
+end
+
+local function CheckBindDrift()
+    local now = os.clock();
+    if now < driftNextCheck then return; end
+    driftNextCheck = now + DRIFT_INTERVAL;
+
+    local kb = AshitaCore:GetInputManager():GetKeyboard();
+    if not kb or not kb.IsBound then return; end
+
+    for _, b in ipairs(bv.binds) do
+        local bound = IsKeyBound(kb, b.key);
+        if bound == true then
+            b.seenBound = true;
+            b.driftReported = false;
+        elseif bound == false and b.seenBound and not b.driftReported then
+            b.driftReported = true;
+            Debug(('LOST: %s (%s) is no longer bound in Ashita; bindview saw no /unbind. job=%s zone=%s profile=%s own=%s')
+                :fmt(b.key, b.command, tostring(jobWatch.lastJob), tostring(CurrentZone()),
+                    tostring(bv.settings.currentProfile), tostring(b.own)));
+        end
+    end
+end
+
 ashita.events.register('d3d_present', 'present_cb', function()
     CheckJobChange();
+    CheckBindDrift();
     DrawOverlay();
     DrawConfig();
 end);
@@ -1905,10 +1937,12 @@ end);
 -- ============================================
 
 ashita.events.register('load', 'load_cb', function()
+    Debug(('---- %s %s loaded ----'):fmt(addon.name, addon.version));
     bv.positionApplied = false;
 end);
 
 ashita.events.register('unload', 'unload_cb', function()
+    Debug(('---- %s unloaded (%d binds tracked) ----'):fmt(addon.name, #bv.binds));
     EndSilentBinds();
     SaveSettings();
 end);
