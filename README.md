@@ -1,11 +1,14 @@
 # bindview
 
-A read-only keybind overlay for [Ashita v4](https://ashitaxi.com/). It shows the
-`/bind` keybinds you already have as a grid of action icons laid out like a
-keyboard, with the key drawn on each slot and recast timers on cooldown.
+A keybind overlay for [Ashita v4](https://ashitaxi.com/). It shows the `/bind`
+keybinds you already have as a grid of action icons laid out like a keyboard,
+with the key drawn on each slot and recast timers on cooldown.
 
-It never sets, blocks, or executes a bind. Your keybinds keep living wherever
-they live today, for example in a LuAshitacast job profile.
+It never blocks a bind and never uses a spell, ability or item: every action
+still comes from you pressing a key. Your keybinds can keep living wherever they
+live today, for example in a LuAshitacast job file. The only time bindview
+issues `/bind` itself is when you load a saved profile (see
+[Profiles](#profiles)).
 
 ![Keyboard layout overlay showing bound keys as spell and ability icons](docs/overlay-keyboard.png)
 
@@ -94,8 +97,9 @@ The active profile name is drawn above the slots.
 1. Change to the job while its LuAshitacast binds are still in place.
 2. Run `/bindview save default` (or press Save as default in the settings
    window). The current binds are captured as that job's default.
-3. Remove the `SetBindings` / `UnsetBindings` calls from that job's
-   LuAshitacast profile.
+3. Remove the `/bind` and `/unbind` commands from that job's LuAshitacast
+   file. They are usually queued from `profile.OnLoad` and `profile.OnUnload`,
+   sometimes through helper functions such as `SetBindings()`.
 4. Repeat per job. From then on bindview applies the right default on every
    job change, and you can add named variants alongside it.
 
@@ -131,4 +135,9 @@ resolve to the proper game name.
 ## Credits
 
 Spell and ability icons in `resources/` are from
-[tHotBar](https://github.com/ThornyFFXI/tHotBar) by Thorny, MIT licensed.
+[tHotBar](https://github.com/ThornyFFXI/tHotBar) by Thorny, MIT licensed. Its
+license notice is in [`resources/LICENSE-tHotBar.txt`](resources/LICENSE-tHotBar.txt).
+
+## License
+
+bindview is MIT licensed. See [LICENSE](LICENSE).

@@ -1,12 +1,14 @@
 --[[
-* bindview - A read-only keybind overlay for Ashita v4.
+* bindview - A keybind overlay for Ashita v4.
 *
 * Watches every /bind and /unbind command that passes through Ashita's command
-* pipeline (including the ones LuAshitacast profiles queue on load) and shows the
-* current binds as a grid of action icons with the key drawn on each slot.
-* It never sets, blocks, or executes a bind itself.
+* pipeline (including the ones LuAshitacast job files queue on load) and shows
+* the current binds as a grid of action icons with the key drawn on each slot.
+* It never blocks a bind and never executes a bound action. It only issues
+* commands when a saved profile is applied: /unbind and /bind for the profile's
+* keys, plus its own /bindview marker that restores bind chat messages.
 *
-* Load it BEFORE luashitacast so the profile's SetBindings() calls are seen.
+* Load it BEFORE luashitacast so the job file's /bind commands are seen.
 *
 * Icons: resources/spells/<index>.png, resources/abilities/<id-512>.png,
 *        resources/abilities/1hr.png, resources/misc/command.png (from tHotBar).
@@ -934,6 +936,9 @@ local function CheckJobChange()
     if now < jobWatch.nextCheck then return; end
     jobWatch.nextCheck = now + 1.0;
 
+    -- Don't reset lastJob when the login status drops: it also drops while
+    -- zoning, which made every zone look like a fresh login and re-apply the
+    -- profile. Binds survive a relog anyway, so a same-job relog needs nothing.
     local job = CurrentJob();
     -- The job reads as 0 while zoning (and at the login screen). Treat that as
     -- "unknown", not a change, or every zone would unbind and reapply the profile.
